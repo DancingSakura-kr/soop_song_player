@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>SOOP 후원 유튜브 플레이어</title>
+  <style>
+    :root {
+      --bg-card: rgba(18, 20, 28, 0.86);
+      --border-card: rgba(255, 255, 255, 0.14);
+      --accent: #4da3ff;
+      --text-main: #f5f7fa;
+      --text-sub: #a9b2c3;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: "Pretendard", sans-serif; }
+    html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; color: var(--text-main); }
+
+    .overlay-wrap {
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      max-width: 440px;
+    }
+
+    .player-card {
+      background: var(--bg-card);
+      backdrop-filter: blur(14px);
+      border: 1px solid var(--border-card);
+      border-radius: 18px;
+      padding: 18px 20px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      transition: all 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .player-card.idle { opacity: 0.72; transform: translateY(2px); }
+
+    .badge-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+      font-size: 12px;
+      color: var(--text-sub);
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(77, 163, 255, 0.16);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+
+    .song-title {
+      font-size: 19px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .song-sub {
+      margin-top: 4px;
+      font-size: 12px;
+      color: var(--text-sub);
+      display: flex;
+      justify-content: space-between;
+    }
+
+    /* 소리만 송출하려면 class="yt-frame-wrap audio-only" 로 변경 */
+    .yt-frame-wrap {
+      margin-top: 12px;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border-radius: 12px;
+      overflow: hidden;
+      background: #000;
+    }
+    .yt-frame-wrap.audio-only {
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+      position: absolute;
+    }
+
+    .queue-box {
+      background: rgba(18, 20, 28, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 14px;
+      padding: 12px 16px;
+      font-size: 13px;
+    }
+    .queue-header { color: var(--text-sub); font-size: 12px; margin-bottom: 6px; }
+    .queue-list { list-style: none; display: flex; flex-direction: column; gap: 5px; }
+    .queue-item { display: flex; justify-content: space-between; gap: 8px; }
+    .queue-item .title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .queue-item .req { color: var(--text-sub); font-size: 12px; flex-shrink: 0; }
+
+    .debug-panel { display: none; gap: 8px; }
+    .debug-panel.active { display: flex; }
+    .debug-panel button {
+      background: rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      color: #fff;
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="overlay-wrap">
+    <div id="playerCard" class="player-card idle">
+      <div class="badge-row">
+        <span class="status-pill"><span class="dot"></span><span id="statusText">대기 중</span></span>
+        <span id="requesterText">신청자 없음</span>
+      </div>
+      <div id="songTitle" class="song-title">후원 유튜브 링크를 기다리는 중입니다</div>
+      <div class="song-sub">
+        <span id="videoIdText">YouTube</span>
+        <span id="amountText">-</span>
+      </div>
+
+      <div id="ytWrap" class="yt-frame-wrap">
+        <div id="ytPlayer"></div>
+      </div>
+    </div>
+
+    <div class="queue-box">
+      <div class="queue-header">다음 대기열 (<span id="queueCount">0</span>)</div>
+      <ul id="queueList" class="queue-list">
+        <li class="queue-item"><span class="req">대기 중인 곡이 없습니다</span></li>
+      </ul>
+    </div>
+
+    <div id="debugPanel" class="debug-panel">
+      <button onclick="testAdd()">테스트 곡 추가</button>
+      <button onclick="playNext()">다음 곡 스킵</button>
+    </div>
+  </div>
+
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script>
+    const WS_URL = "ws://127.0.0.1:8765";
+
+    let queue = [];
+    let isPlaying = false;
+    let ytPlayer = null;
+    let ytReady = false;
+
+    const playerCard = document.getElementById("playerCard");
+    const statusText = document.getElementById("statusText");
+    const requesterText = document.getElementById("requesterText");
+    const songTitle = document.getElementById("songTitle");
+    const videoIdText = document.getElementById("videoIdText");
+    const amountText = document.getElementById("amountText");
+    const queueCount = document.getElementById("queueCount");
+    const queueList = document.getElementById("queueList");
+
+    if (new URLSearchParams(window.location.search).get("debug") === "1") {
+      document.getElementById("debugPanel").classList.add("active");
+    }
+
+    function onYouTubeIframeAPIReady() {
+      ytPlayer = new YT.Player("ytPlayer", {
+        width: "100%",
+        height: "100%",
+        playerVars: {
+          autoplay: 1,
+          controls: 0,
+          rel: 0,
+          modestbranding: 1
+        },
+        events: {
+          onReady: () => {
+            ytReady = true;
+            if (!isPlaying && queue.length > 0) playNext();
+          },
+          onStateChange: (e) => {
+            // 0 === ENDED (종료 시 다음 곡)
+            if (e.data === 0) playNext();
+            // 1 === PLAYING (재생 시작 시 실제 유튜브 영상 제목 반영)
+            if (e.data === 1 && ytPlayer.getVideoData) {
+              const info = ytPlayer.getVideoData();
+              if (info && info.title) {
+                songTitle.textContent = info.title;
+              }
+            }
+          },
+          onError: () => {
+            setTimeout(playNext, 1200);
+          }
+        }
+      });
+    }
+
+    // 후원 메시지나 직접 전달된 값에서 11자리 유튜브 영상 ID 추출
+    function extractYouTubeId(input) {
+      if (!input) return null;
+      const text = String(input).trim();
+
+      const patterns = [
+        /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/|music\.youtube\.com\/watch\?v=)([A-Za-z0-9_-]{11})/,
+        /\b([A-Za-z0-9_-]{11})\b/
+      ];
+
+      for (const re of patterns) {
+        const match = text.match(re);
+        if (match && match[1]) return match[1];
+      }
+      return null;
+    }
+
+    function enqueueVideo({ youtubeId, title, donor, amount }) {
+      if (!youtubeId) return;
+
+      queue.push({
+        youtubeId,
+        title: title || `YouTube (${youtubeId})`,
+        donor: donor || "후원자",
+        amount: amount ?? 0
+      });
+
+      renderQueue();
+      if (!isPlaying && ytReady) {
+        playNext();
+      }
+    }
+
+    function playNext() {
+      if (queue.length === 0) {
+        isPlaying = false;
+        playerCard.classList.add("idle");
+        statusText.textContent = "대기 중";
+        requesterText.textContent = "신청자 없음";
+        songTitle.textContent = "후원 유튜브 링크를 기다리는 중입니다";
+        videoIdText.textContent = "YouTube";
+        amountText.textContent = "-";
+        if (ytReady && ytPlayer.stopVideo) ytPlayer.stopVideo();
+        renderQueue();
+        return;
+      }
+
+      const item = queue.shift();
+      isPlaying = true;
+      renderQueue();
+
+      playerCard.classList.remove("idle");
+      statusText.textContent = "재생 중";
+      requesterText.textContent = item.donor;
+      songTitle.textContent = item.title;
+      videoIdText.textContent = `ID: ${item.youtubeId}`;
+      amountText.textContent = item.amount ? `별풍선 ${item.amount}개` : "직접 재생";
+
+      if (ytReady) {
+        ytPlayer.loadVideoById(item.youtubeId);
+      }
+    }
+
+    function renderQueue() {
+      queueCount.textContent = queue.length;
+      if (queue.length === 0) {
+        queueList.innerHTML = `<li class="queue-item"><span class="req">대기 중인 곡이 없습니다</span></li>`;
+        return;
+      }
+
+      queueList.innerHTML = queue
+        .slice(0, 4)
+        .map(
+          (item, idx) => `
+          <li class="queue-item">
+            <span class="title">${idx + 1}. ${item.title}</span>
+            <span class="req">${item.donor}</span>
+          </li>`
+        )
+        .join("");
+    }
+
+    function connectWebSocket() {
+      const ws = new WebSocket(WS_URL);
+
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+
+        // 후원 이벤트: { type: "DONATION", donor: "닉네임", amount: 50, message: "https://youtu.be/..." }
+        // 또는 직접 유튜브 ID 전달: { type: "PLAY_YOUTUBE", youtubeId: "...", title: "...", donor: "..." }
+        if (data.type === "DONATION") {
+          const vid = extractYouTubeId(data.youtubeId || data.message);
+          if (vid) {
+            enqueueVideo({
+              youtubeId: vid,
+              title: data.title,
+              donor: data.donor,
+              amount: data.amount
+            });
+          }
+        } else if (data.type === "PLAY_YOUTUBE") {
+          const vid = extractYouTubeId(data.youtubeId || data.url || data.message);
+          if (vid) {
+            enqueueVideo({
+              youtubeId: vid,
+              title: data.title,
+              donor: data.donor,
+              amount: data.amount
+            });
+          }
+        } else if (data.type === "SKIP") {
+          playNext();
+        }
+      };
+
+      ws.onclose = () => setTimeout(connectWebSocket, 3000);
+    }
+
+    function testAdd() {
+      enqueueVideo({
+        youtubeId: "dQw4w9WgXcQ",
+        donor: "테스트후원자",
+        amount: 33
+      });
+    }
+
+    connectWebSocket();
+  </script>
+</body>
+</html>
